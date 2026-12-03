@@ -1,0 +1,60 @@
+name: Verify ARM64 release build
+
+on:
+  push:
+    branches: [ci/verify-arm64-release]
+    paths: [.github/workflows/verify-arm64-release.yml]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Check runner and initial disk space
+        run: |
+          test "$(uname -m)" = aarch64
+          cat /etc/os-release
+          df -h / /tmp "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/configure-environment
+      - name: Check disk space after setup
+        run: df -h / /tmp "$GITHUB_WORKSPACE"
+      - name: Build and package standard release
+        working-directory: rust
+        run: |
+          ./scripts/build-release.sh build --verbose --no-default-features --features multicore-sdr,opencl,blst-portable
+          ./scripts/package-release.sh /tmp/filecoin-ffi-Linux-aarch64-standard.tar.gz
+          df -h / /tmp "$GITHUB_WORKSPACE"
+      - name: Build and package optimized release
+        working-directory: rust
+        run: |
+          RUSTFLAGS="-C target-feature=$(jq -r '.[].rustc_target_feature' rustc-target-features-optimized.json | tr '\n' ',')"
+          ./scripts/build-release.sh build --verbose --no-default-features --features multicore-sdr,opencl
+          ./scripts/package-release.sh /tmp/filecoin-ffi-Linux-aarch64-optimized.tar.gz
+          df -h / /tmp "$GITHUB_WORKSPACE"
+      - name: Verify ARM64 tarballs
+        run: |
+          for variant in standard optimized; do
+            archive="/tmp/filecoin-ffi-Linux-aarch64-${variant}.tar.gz"
+            listing=$(tar -tzf "$archive")
+            printf '%s\n' "$listing"
+            for required in filcrypto.h libfilcrypto.a libs_generated.go; do
+              printf '%s\n' "$listing" |
+                awk -F/ -v required="$required" '$NF == required {count++} END {exit(count != 1)}'
+            done
+            du -h "$archive"
+          done
+          objdump -f rust/target/release/libfilcrypto.a |
+            awk '/^architecture:/ {count++; if ($2 != "aarch64,") invalid=1} END {printf "ARM64 archive object members: %d\n", count; exit(!count || invalid)}'
+      - name: Report final disk space
+        if: always()
+        run: df -h / /tmp "$GITHUB_WORKSPACE"
